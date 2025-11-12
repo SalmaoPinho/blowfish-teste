@@ -24,3 +24,14 @@ projeto_ipc/
 Para compilar o projeto, execute:
 ```bash
 make
+```
+
+## Executar
+1) No terminal 1:
+   ./server
+2) No terminal 2:
+   ./client "Olá professor"
+
+## Observações
+- Uso didático. Não usar em produção (chaves fixas; IV aleatório mas não autenticado; sem verificação de integridade).
+- Implementa padding PKCS#5 para múltiplos de 8 bytes (Blowfish).

@@ -1,113 +1,93 @@
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
-#include "blowfish_utils.h"
+#include <sys/socket.h>
+#include <openssl/blowfish.h>
 
-#define PORT 8080
-#define BUFFER_SIZE 1024
+static int recv_all(int fd, void *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t r = recv(fd, (char*)buf + off, len - off, 0);
+        if (r <= 0) return -1;
+        off += r;
+    }
+    return 0;
+}
 
-int main() {
-    int server_fd, new_socket;
-    struct sockaddr_in address;a
-    int opt = 1;
-    int addrlen = sizeof(address);
-    char buffer[BUFFER_SIZE] = {0};
-    
-    // Chave de criptografia (deve ser a mesma no cliente e servidor)
-    char key[] = "MinhaChaveSecreta123";
-    blf_ctx ctx;
-    
-    // Inicializa Blowfish
-    initialize_blowfish_with_key(&ctx, key);
-    printf("Servidor: Chave Blowfish inicializada\n");
-    
-    // Cria socket
-    if ((server_fd = socket(AF_INET, SOCK_STREAM, 0)) == 0) {
-        perror("socket failed");
-        exit(EXIT_FAILURE);
+int main(void)
+{
+    const int port = 7272;
+    int listenfd = -1, connfd = -1;
+    struct sockaddr_in addr;
+    BF_KEY bf_key;
+    unsigned char key[] = "ABCDEFGH"; /* mesma chave do cliente */
+
+    BF_set_key(&bf_key, sizeof(key)-1, key);
+
+    listenfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (listenfd < 0) { perror("socket"); return 1; }
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
+
+    if (bind(listenfd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        perror("bind"); close(listenfd); return 1;
     }
-    
-    // Configura opções do socket
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR | SO_REUSEPORT, &opt, sizeof(opt))) {
-        perror("setsockopt");
-        exit(EXIT_FAILURE);
-    }
-    
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = INADDR_ANY;
-    address.sin_port = htons(PORT);
-    
-    // Bind
-    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        perror("bind failed");
-        exit(EXIT_FAILURE);
-    }
-    
-    // Listen
-    if (listen(server_fd, 3) < 0) {
-        perror("listen");
-        exit(EXIT_FAILURE);
-    }
-    
-    printf("Servidor ouvindo na porta %d...\n", PORT);
-    
-    // Aceita conexão
-    if ((new_socket = accept(server_fd, (struct sockaddr *)&address, (socklen_t*)&addrlen)) < 0) {
-        perror("accept");
-        exit(EXIT_FAILURE);
-    }
-    
-    printf("Cliente conectado!\n");
-    
+    if (listen(listenfd, 1) < 0) { perror("listen"); close(listenfd); return 1; }
+
+    printf("Servidor ouvindo em 0.0.0.0:%d\n", port);
     while (1) {
-        memset(buffer, 0, BUFFER_SIZE);
-        
-        // Recebe tamanho da mensagem criptografada
-        int encrypted_len;
-        int bytes_read = read(new_socket, &encrypted_len, sizeof(int));
-        if (bytes_read <= 0) break;
-        
-        // Recebe mensagem criptografada
-        unsigned char encrypted_data[BUFFER_SIZE];
-        bytes_read = read(new_socket, encrypted_data, encrypted_len);
-        if (bytes_read <= 0) break;
-        
-        // Descriptografa a mensagem
-        char decrypted_message[BUFFER_SIZE];
-        decrypt_string(&ctx, encrypted_data, decrypted_message, encrypted_len);
-        
-        printf("Mensagem criptografada recebida (%d bytes)\n", encrypted_len);
-        printf("Mensagem descriptografada: %s\n", decrypted_message);
-        
-        // Verifica se é comando de saída
-        if (strcmp(decrypted_message, "sair") == 0) {
-            printf("Cliente solicitou saída. Encerrando...\n");
-            break;
+        connfd = accept(listenfd, NULL, NULL);
+        if (connfd < 0) { perror("accept"); break; }
+
+        /* protocolo simples: 4 bytes tamanho (network order), seguido de payload (IV[8] + ciphertext) */
+        uint32_t netlen;
+        if (recv_all(connfd, &netlen, sizeof(netlen)) < 0) { close(connfd); continue; }
+        uint32_t payload_len = ntohl(netlen);
+        if (payload_len < 8) { /* precisa pelo menos IV */ close(connfd); continue; }
+
+        unsigned char *payload = malloc(payload_len);
+        if (!payload) { close(connfd); continue; }
+        if (recv_all(connfd, payload, payload_len) < 0) { free(payload); close(connfd); continue; }
+
+        unsigned char ivec[8];
+        memcpy(ivec, payload, 8);
+        unsigned char *cipher = payload + 8;
+        size_t cipher_len = payload_len - 8;
+
+        /* decrypt (CBC) usando IV recebido */
+        unsigned char *plain = malloc(cipher_len + 1);
+        if (!plain) { free(payload); close(connfd); continue; }
+        unsigned char ivec_copy[8];
+        memcpy(ivec_copy, ivec, 8);
+        BF_cbc_encrypt(cipher, plain, (long)cipher_len, &bf_key, ivec_copy, BF_DECRYPT);
+
+        /* remover padding PKCS#5/7 */
+        if (cipher_len == 0) {
+            printf("Mensagem vazia\n");
+        } else {
+            unsigned char pad = plain[cipher_len - 1];
+            size_t out_len = cipher_len;
+            if (pad >= 1 && pad <= 8) {
+                int ok = 1;
+                for (size_t i = 0; i < pad; ++i) {
+                    if (plain[cipher_len - 1 - i] != pad) { ok = 0; break; }
+                }
+                if (ok) out_len = cipher_len - pad;
+            }
+            plain[out_len] = '\0';
+            printf("Recebido (decriptado): %s\n", plain);
         }
-        
-        // Prepara resposta
-        char response[BUFFER_SIZE];
-        snprintf(response, BUFFER_SIZE, "Servidor recebeu: %s", decrypted_message);
-        
-        // Criptografa resposta
-        unsigned char encrypted_response[BUFFER_SIZE];
-        int response_len;
-        encrypt_string(&ctx, response, encrypted_response, &response_len);
-        
-        // Envia tamanho e resposta criptografada
-        write(new_socket, &response_len, sizeof(int));
-        write(new_socket, encrypted_response, response_len);
-        
-        printf("Resposta enviada para o cliente\n");
+
+        free(plain);
+        free(payload);
+        close(connfd);
     }
-    
-    close(new_socket);
-    close(server_fd);
-    printf("Servidor encerrado.\n");
-    
+
+    close(listenfd);
     return 0;
 }

@@ -1,19 +1,14 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -std=c99
-TARGET_CLIENT = client
-TARGET_SERVER = server
-SOURCES_CLIENT = client.c blowfish_utils.c blowfish.c
-SOURCES_SERVER = server.c blowfish_utils.c blowfish.c
+CFLAGS = -O2 -Wall
+LDFLAGS = -lcrypto
 
-all: $(TARGET_CLIENT) $(TARGET_SERVER)
+all: server client
 
-$(TARGET_CLIENT): $(SOURCES_CLIENT)
-	$(CC) $(CFLAGS) -o $(TARGET_CLIENT) $(SOURCES_CLIENT)
+server: server.c
+    $(CC) $(CFLAGS) -o server server.c $(LDFLAGS)
 
-$(TARGET_SERVER): $(SOURCES_SERVER)
-	$(CC) $(CFLAGS) -o $(TARGET_SERVER) $(SOURCES_SERVER)
+client: client.c
+    $(CC) $(CFLAGS) -o client client.c $(LDFLAGS)
 
 clean:
-	rm -f $(TARGET_CLIENT) $(TARGET_SERVER)
-
-.PHONY: all clean
+    rm -f server client
